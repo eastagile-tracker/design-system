@@ -2,10 +2,15 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import classNames from 'classnames';
+import { FloatingPortal, useDismiss, useInteractions, useMergeRefs } from '@floating-ui/react';
 import { useFormGroupContext } from '@/components/FormGroup/FormGroupContext';
+import { getScopedPortalRoot } from '@/components/FloatingSurface/getScopedPortalRoot';
+import { useAnchoredFloating } from '@/components/FloatingSurface/useAnchoredFloating';
 import { CheckIcon, ChevronDownIcon } from '@/icons';
 import styles from './MultiSelect.module.scss';
 import type { MultiSelectOption, MultiSelectProps } from '../MultiSelect.types';
+
+const DROPDOWN_GAP = 8;
 
 export const MultiSelect: React.FC<MultiSelectProps> = ({
   id: idProp,
@@ -26,8 +31,8 @@ export const MultiSelect: React.FC<MultiSelectProps> = ({
 }) => {
   const formGroup = useFormGroupContext();
   const generatedId = React.useId();
-  const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const listboxRef = useRef<HTMLUListElement>(null);
   const optionRefs = useRef<(HTMLLIElement | null)[]>([]);
   const [isOpen, setIsOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState<number>(-1);
@@ -36,36 +41,47 @@ export const MultiSelect: React.FC<MultiSelectProps> = ({
   const safeOptions = useMemo(() => (Array.isArray(options) ? options : []), [options]);
   const isControlled = value !== undefined && typeof onChange === 'function';
 
-  // TODO: Position with `useAnchoredFloating` from `FloatingSurface`, and portal the list as Select does.
-  useEffect(() => {
-    if (!isOpen) return;
+  const handleOpenChange = (nextOpen: boolean) => {
+    setIsOpen(nextOpen);
+    if (!nextOpen) setActiveIndex(-1);
+  };
 
-    const handleClickOutside = (event: MouseEvent) => {
-      if (!rootRef.current) return;
-      if (!rootRef.current.contains(event.target as Node)) {
-        setIsOpen(false);
-        setActiveIndex(-1);
-      }
-    };
-
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-    };
-  }, [isOpen]);
+  // Portal the listbox so overflow on an ancestor, such as a scrollable table, cannot clip it.
+  const {
+    refs: { setReference, setFloating },
+    elements,
+    context,
+    floatingStyles,
+    isPositioned,
+  } = useAnchoredFloating<HTMLDivElement>({
+    open: isOpen,
+    onOpenChange: handleOpenChange,
+    placement: 'bottom-start',
+    gap: DROPDOWN_GAP,
+    matchAnchorWidth: true,
+  });
+  // Closes on a press outside both the container and the portaled listbox, and on Escape.
+  const { getReferenceProps, getFloatingProps } = useInteractions([useDismiss(context)]);
+  const mergedListboxRef = useMergeRefs([listboxRef, setFloating]);
 
   useEffect(() => {
     optionRefs.current = [];
   }, [safeOptions]);
 
+  // `scrollIntoView` also scrolls the page and any scrollable ancestor, so scroll only the list.
   useEffect(() => {
-    if (!isOpen || activeIndex < 0) return;
+    const listbox = listboxRef.current;
+    const option = optionRefs.current[activeIndex];
+    if (!isOpen || !isPositioned || !listbox || !option) return;
 
-    const target = optionRefs.current[activeIndex];
-    if (target && typeof target.scrollIntoView === 'function') {
-      target.scrollIntoView({ block: 'nearest' });
+    const listTop = listbox.getBoundingClientRect().top + listbox.clientTop;
+    const optionRect = option.getBoundingClientRect();
+    if (optionRect.top < listTop) {
+      listbox.scrollTop += optionRect.top - listTop;
+    } else if (optionRect.bottom > listTop + listbox.clientHeight) {
+      listbox.scrollTop += optionRect.bottom - listTop - listbox.clientHeight;
     }
-  }, [activeIndex, isOpen]);
+  }, [activeIndex, isOpen, isPositioned]);
 
   const selectedValues = useMemo(
     () => (isControlled ? (value ?? []) : internalValue),
@@ -193,12 +209,6 @@ export const MultiSelect: React.FC<MultiSelectProps> = ({
       }
       return;
     }
-
-    if (e.key === 'Escape' && isOpen) {
-      e.preventDefault();
-      setIsOpen(false);
-      setActiveIndex(-1);
-    }
   };
 
   const sizeClassMap: Record<NonNullable<MultiSelectProps['size']>, string> = {
@@ -240,7 +250,12 @@ export const MultiSelect: React.FC<MultiSelectProps> = ({
   );
 
   return (
-    <div className={containerClasses} ref={rootRef} data-testid={dataTestId}>
+    <div
+      {...getReferenceProps()}
+      className={containerClasses}
+      ref={setReference}
+      data-testid={dataTestId}
+    >
       <button
         id={inputId}
         type="button"
@@ -288,65 +303,74 @@ export const MultiSelect: React.FC<MultiSelectProps> = ({
       </button>
 
       {isOpen && (
-        <ul
-          id={listboxId}
-          role="listbox"
-          aria-multiselectable="true"
-          aria-labelledby={ariaLabelledBy}
-          aria-describedby={ariaDescribedBy}
-          className={styles['multi-select-dropdown']}
-        >
-          {safeOptions.map((option, index) => {
-            const isSelected = selectedSet.has(option.value);
-            const isActive = index === activeIndex;
+        <FloatingPortal root={getScopedPortalRoot(elements.domReference)}>
+          <ul
+            {...getFloatingProps({
+              // Keep focus on the trigger, which is outside the portaled listbox in the DOM.
+              onMouseDown: (e) => e.preventDefault(),
+            })}
+            ref={mergedListboxRef}
+            id={listboxId}
+            role="listbox"
+            aria-multiselectable="true"
+            aria-labelledby={ariaLabelledBy}
+            aria-describedby={ariaDescribedBy}
+            // Hidden until positioned, so the list doesn't flash at the page origin.
+            style={{ ...floatingStyles, visibility: isPositioned ? undefined : 'hidden' }}
+            className={styles['multi-select-dropdown']}
+          >
+            {safeOptions.map((option, index) => {
+              const isSelected = selectedSet.has(option.value);
+              const isActive = index === activeIndex;
 
-            return (
-              <li
-                id={`${inputId}-option-${index}`}
-                key={option.value}
-                role="option"
-                aria-selected={isSelected}
-                aria-disabled={option.disabled || undefined}
-                tabIndex={-1}
-                className={classNames(styles['multi-select-option'], {
-                  [styles['multi-select-option-selected']]: isSelected,
-                  [styles['multi-select-option-active']]: isActive,
-                  [styles['multi-select-option-disabled']]: option.disabled,
-                })}
-                onClick={() => toggleOption(option)}
-                onMouseEnter={() => {
-                  if (!option.disabled) {
-                    setActiveIndex(index);
-                  }
-                }}
-                ref={(el) => {
-                  optionRefs.current[index] = el;
-                }}
-              >
-                <span className={styles['multi-select-checkmark']} aria-hidden>
-                  {isSelected ? (
-                    <CheckIcon
-                      size="checkbox-default"
-                      className={styles['multi-select-check-icon']}
-                      aria-hidden
-                    />
-                  ) : null}
-                </span>
-                <span
-                  className={classNames(
-                    styles['multi-select-option-label'],
-                    optionTypographyClass,
-                    {
-                      [styles['multi-select-option-label-selected']]: isSelected,
+              return (
+                <li
+                  id={`${inputId}-option-${index}`}
+                  key={option.value}
+                  role="option"
+                  aria-selected={isSelected}
+                  aria-disabled={option.disabled || undefined}
+                  tabIndex={-1}
+                  className={classNames(styles['multi-select-option'], {
+                    [styles['multi-select-option-selected']]: isSelected,
+                    [styles['multi-select-option-active']]: isActive,
+                    [styles['multi-select-option-disabled']]: option.disabled,
+                  })}
+                  onClick={() => toggleOption(option)}
+                  onMouseEnter={() => {
+                    if (!option.disabled) {
+                      setActiveIndex(index);
                     }
-                  )}
+                  }}
+                  ref={(el) => {
+                    optionRefs.current[index] = el;
+                  }}
                 >
-                  {option.label}
-                </span>
-              </li>
-            );
-          })}
-        </ul>
+                  <span className={styles['multi-select-checkmark']} aria-hidden>
+                    {isSelected ? (
+                      <CheckIcon
+                        size="checkbox-default"
+                        className={styles['multi-select-check-icon']}
+                        aria-hidden
+                      />
+                    ) : null}
+                  </span>
+                  <span
+                    className={classNames(
+                      styles['multi-select-option-label'],
+                      optionTypographyClass,
+                      {
+                        [styles['multi-select-option-label-selected']]: isSelected,
+                      }
+                    )}
+                  >
+                    {option.label}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </FloatingPortal>
       )}
     </div>
   );
