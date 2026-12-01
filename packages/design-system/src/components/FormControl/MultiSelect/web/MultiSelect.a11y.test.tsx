@@ -1,4 +1,7 @@
+import { waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { expect } from 'vitest';
+import { axe } from 'vitest-axe';
 import { expectNoA11yViolations, renderAndCheckA11y } from '@/test-utils/a11y';
 import { FormControl } from '@/components/FormControl/FormControl';
 import { FormGroup } from '@/components/FormGroup/web/FormGroup';
@@ -54,7 +57,7 @@ describe('MultiSelect Accessibility', () => {
 
   describe('interactive keyboard behavior', () => {
     it('has no violations when opened and toggled from keyboard', async () => {
-      const { renderResult, checkA11y } = await renderAndCheckA11y(
+      const { renderResult } = await renderAndCheckA11y(
         <FormControl.MultiSelect
           options={OPTIONS}
           aria-label="Keyboard interests"
@@ -68,13 +71,24 @@ describe('MultiSelect Accessibility', () => {
       expect(trigger).toHaveFocus();
 
       await userEvent.keyboard('{Enter}');
-      expect(renderResult.getByRole('listbox')).toBeInTheDocument();
+      const listbox = renderResult.getByRole('listbox');
 
-      const option = renderResult.getByRole('option', { name: 'Technology' });
-      option.focus();
+      // The listbox is portaled outside the render container and stays hidden until it is
+      // positioned, so wait for it and scan the whole body to cover the trigger and the list
+      // (`region` is a page-level rule that does not apply to a component under test).
+      expect(renderResult.container.contains(listbox)).toBe(false);
+      await waitFor(() => expect(listbox).toBeVisible());
+
+      // Focus stays on the trigger; Space toggles the active option.
       await userEvent.keyboard(' ');
+      expect(trigger).toHaveFocus();
+      expect(renderResult.getByRole('option', { name: 'Technology' })).toHaveAttribute(
+        'aria-selected',
+        'true'
+      );
 
-      await checkA11y();
+      const results = await axe(document.body, { rules: { region: { enabled: false } } });
+      expect(results).toHaveNoViolations();
     });
   });
 });
